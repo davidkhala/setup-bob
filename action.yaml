@@ -1,0 +1,135 @@
+name: 'Setup IBM Bob Shell'
+description: 'Install and configure IBM Bob Shell CLI (bob) for use in GitHub Actions workflows'
+
+branding:
+  icon: 'terminal'
+  color: 'blue'
+
+inputs:
+  version:
+    description: 'IBM Bob Shell version to install (e.g. "2.2.0"). Defaults to latest.'
+    required: false
+    default: ''
+  node-version:
+    description: 'Node.js version to setup (Bob Shell requires Node.js 24 or later; set to "none" to skip).'
+    required: false
+    default: '24'
+  verify:
+    description: 'Run `bob --version` after installation and expose it as the `version` output ("true" or "false").'
+    required: false
+    default: 'false'
+  api-key:
+    description: 'IBM Bob API key exported as BOB_API_KEY to GITHUB_ENV for non-interactive CI/CD usage.'
+    required: false
+    default: ''
+
+outputs:
+  version:
+    description: 'Installed IBM Bob Shell version (only set when verify is "true")'
+    value: ${{ steps.verify-unix.outputs.version || steps.verify-windows.outputs.version }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      if: ${{ inputs.node-version != 'none' && inputs.node-version != '' }}
+      uses: actions/setup-node@main
+      with:
+        node-version: ${{ inputs.node-version }}
+        package-manager-cache: false
+
+    - name: Install IBM Bob Shell (Linux / macOS)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        BOB_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+
+        if [[ -z "${BOB_VERSION}" || "${BOB_VERSION}" == "latest" ]]; then
+          PACKAGE_SPEC="@ibm/bob"
+        else
+          PACKAGE_SPEC="@ibm/bob@${BOB_VERSION}"
+        fi
+
+        npm install --registry=https://registry.npmjs.org/ --allow-scripts=@officecli/officecli -g "${PACKAGE_SPEC}"
+        echo "$(npm prefix -g)/bin" >> "${GITHUB_PATH}"
+
+    - name: Install IBM Bob Shell (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        BOB_VERSION: ${{ inputs.version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        if ([string]::IsNullOrWhiteSpace($env:BOB_VERSION) -or $env:BOB_VERSION -eq 'latest') {
+          $packageSpec = '@ibm/bob'
+        } else {
+          $packageSpec = "@ibm/bob@$($env:BOB_VERSION)"
+        }
+
+        npm install --registry=https://registry.npmjs.org/ --allow-scripts=@officecli/officecli -g $packageSpec
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $binDir = (npm prefix -g | Select-Object -First 1).Trim()
+        Add-Content -Path $env:GITHUB_PATH -Value $binDir -Encoding UTF8
+
+    - name: Configure API key (Linux / macOS)
+      if: ${{ inputs.api-key != '' && runner.os != 'Windows' }}
+      shell: bash
+      env:
+        BOB_API_KEY: ${{ inputs.api-key }}
+      run: |
+        set -euo pipefail
+        echo "::add-mask::${BOB_API_KEY}"
+        DELIMITER="BOB_EOF_$$_${RANDOM}"
+        {
+          echo "BOB_API_KEY<<${DELIMITER}"
+          echo "${BOB_API_KEY}"
+          echo "${DELIMITER}"
+        } >> "${GITHUB_ENV}"
+
+    - name: Configure API key (Windows)
+      if: ${{ inputs.api-key != '' && runner.os == 'Windows' }}
+      shell: pwsh
+      env:
+        BOB_API_KEY: ${{ inputs.api-key }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        Write-Host "::add-mask::$($env:BOB_API_KEY)"
+        $delimiter = "BOB_EOF_$([guid]::NewGuid().ToString('N'))"
+        @(
+          "BOB_API_KEY<<$delimiter"
+          $env:BOB_API_KEY
+          $delimiter
+        ) | Add-Content -Path $env:GITHUB_ENV -Encoding UTF8
+
+    - name: Verify installation (Linux / macOS)
+      id: verify-unix
+      if: ${{ inputs.verify == 'true' && runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        BOB_VER="$(bob --version | head -n 1 | tr -d '[:space:]')"
+        if [[ -z "${BOB_VER}" ]]; then
+          echo "::error::bob --version returned empty output"
+          exit 1
+        fi
+        echo "Installed IBM Bob Shell ${BOB_VER}"
+        echo "version=${BOB_VER}" >> "${GITHUB_OUTPUT}"
+
+    - name: Verify installation (Windows)
+      id: verify-windows
+      if: ${{ inputs.verify == 'true' && runner.os == 'Windows' }}
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $rawVer = bob --version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $bobVer = ($rawVer | Select-Object -First 1).Trim()
+        if ([string]::IsNullOrWhiteSpace($bobVer)) {
+          Write-Error "::error::bob --version returned empty output"
+          exit 1
+        }
+        Write-Host "Installed IBM Bob Shell $bobVer"
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$bobVer" -Encoding UTF8
